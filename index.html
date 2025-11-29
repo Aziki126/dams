@@ -1,0 +1,808 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <title>ダムカード探索マップ</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <!-- Tailwind CSS CDN（モダンUI用） -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Leaflet（地図表示用） -->
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  />
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    crossorigin=""
+  ></script>
+
+  <style>
+    /* Leaflet の地図領域に高さを確保 */
+    #map {
+      height: 70vh;
+      min-height: 400px;
+    }
+
+    /* スクロール用リスト */
+    #dam-list {
+      max-height: 70vh;
+      overflow-y: auto;
+    }
+
+    /* スクロール時に強調表示しやすいように */
+    .dam-item-highlight {
+      outline: 2px solid #22c55e; /* Tailwind の green-500 っぽく */
+    }
+  </style>
+</head>
+<body class="bg-slate-100 min-h-screen">
+
+  <!-- ヘッダー -->
+  <header class="bg-white shadow-sm sticky top-0 z-10">
+    <div class="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between">
+      <div class="flex items-center gap-2">
+        <span class="inline-flex items-center justify-center w-9 h-9 rounded-full bg-blue-600 text-white font-bold">D</span>
+        <div>
+          <h1 class="text-lg font-semibold text-slate-800">ダムカード探索マップ</h1>
+          <p class="text-xs text-slate-500">マイマップのダム一覧＋訪問チェック＆メモ</p>
+        </div>
+      </div>
+      <div class="text-xs text-slate-500 hidden sm:block">
+        データはブラウザ内のみ保存（localStorage）
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-6xl mx-auto px-4 py-4">
+    <!-- 上部の説明＆自動読み込みステータス -->
+    <section class="mb-4">
+      <div class="bg-white rounded-xl shadow-sm p-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <div>
+          <h2 class="text-base font-semibold text-slate-800 mb-1">1. KMLファイルを自動読み込み</h2>
+          <p class="text-xs text-slate-500">
+            このページと同じフォルダに <span class="font-semibold">dams.kml</span> を配置すると、自動で読み込みます。
+          </p>
+          <p class="text-xs text-slate-400 mt-1">
+            ※Google マイマップからエクスポートした KML を dams.kml にリネームして置いてください。
+          </p>
+        </div>
+        <div class="flex flex-col items-end gap-2">
+          <span id="load-status" class="text-xs text-slate-500">読み込み中…</span>
+          <button
+            id="reload-kml"
+            class="px-3 py-1.5 text-xs rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 transition"
+          >
+            再読み込み
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- メイン 2カラムレイアウト -->
+    <section class="grid gap-4 lg:grid-cols-2">
+      <!-- 左：ダム一覧パネル -->
+      <div class="bg-white rounded-xl shadow-sm p-4 flex flex-col">
+        <!-- 統計 -->
+        <div class="flex flex-wrap gap-3 items-center mb-3">
+          <div>
+            <div class="text-xs text-slate-500 mb-1">ダム数</div>
+            <div class="text-xl font-semibold text-slate-800">
+              <span id="stat-total">0</span>
+              <span class="text-xs text-slate-400 ml-1">件</span>
+            </div>
+          </div>
+          <div>
+            <div class="text-xs text-slate-500 mb-1">訪問済み</div>
+            <div class="text-xl font-semibold text-emerald-600">
+              <span id="stat-visited">0</span>
+              <span class="text-xs text-slate-400 ml-1">件</span>
+            </div>
+          </div>
+          <div>
+            <div class="text-xs text-slate-500 mb-1">コンプ率</div>
+            <div class="text-xl font-semibold text-sky-600">
+              <span id="stat-percent">0</span>
+              <span class="text-xs text-slate-400 ml-1">%</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- フィルター -->
+        <div class="flex flex-col gap-2 sm:flex-row sm:items-center mb-3">
+          <div class="relative flex-1">
+            <input
+              id="search-input"
+              type="text"
+              placeholder="ダム名・都道府県・メモで検索…"
+              class="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+            />
+          </div>
+          <div>
+            <select
+              id="visited-filter"
+              class="rounded-lg border border-slate-200 px-2 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+            >
+              <option value="all">訪問状況（すべて）</option>
+              <option value="visited">訪問済みのみ</option>
+              <option value="not_visited">未訪問のみ</option>
+            </select>
+          </div>
+          <div>
+            <select
+              id="prefecture-filter"
+              class="rounded-lg border border-slate-200 px-2 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+            >
+              <!-- JSで埋める -->
+            </select>
+          </div>
+        </div>
+
+        <!-- 一括・便利操作 -->
+        <div class="flex flex-wrap gap-2 mb-3 text-xs">
+          <button
+            id="mark-all-visited"
+            class="px-2 py-1 rounded-md border border-emerald-500 text-emerald-600 hover:bg-emerald-50 transition"
+          >
+            表示中をすべて訪問済みにする
+          </button>
+          <button
+            id="clear-all-visited"
+            class="px-2 py-1 rounded-md border border-slate-300 text-slate-600 hover:bg-slate-50 transition"
+          >
+            表示中の訪問チェックをクリア
+          </button>
+          <button
+            id="pick-random"
+            class="px-2 py-1 rounded-md border border-sky-500 text-sky-600 hover:bg-sky-50 transition"
+          >
+            未訪問ダムからランダムに1件
+          </button>
+          <button
+            id="export-csv"
+            class="px-2 py-1 rounded-md border border-amber-500 text-amber-600 hover:bg-amber-50 transition"
+          >
+            ダム一覧をCSVで保存
+          </button>
+        </div>
+
+        <!-- ダム一覧 -->
+        <div id="dam-list" class="mt-1 space-y-2 text-sm">
+          <!-- JS で中身を生成 -->
+          <p class="text-xs text-slate-400">
+            dams.kml を読み込むとここにダム一覧が表示されます。
+          </p>
+        </div>
+      </div>
+
+      <!-- 右：地図 -->
+      <div class="bg-white rounded-xl shadow-sm p-4 flex flex-col">
+        <h2 class="text-base font-semibold text-slate-800 mb-2">2. 地図で位置を確認</h2>
+        <p class="text-xs text-slate-500 mb-2">
+          ダムをクリックすると、地図がその位置に移動します。地図上のマーカーをクリックしても一覧がハイライトされます。
+        </p>
+        <div id="map" class="rounded-xl overflow-hidden border border-slate-200"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    // ====== 設定 ======
+    const KML_URL = "dams.kml";
+
+    // 日本の都道府県一覧
+    const PREFECTURES = [
+      "北海道","青森県","岩手県","宮城県","秋田県","山形県","福島県",
+      "茨城県","栃木県","群馬県","埼玉県","千葉県","東京都","神奈川県",
+      "新潟県","富山県","石川県","福井県","山梨県","長野県",
+      "岐阜県","静岡県","愛知県","三重県",
+      "滋賀県","京都府","大阪府","兵庫県","奈良県","和歌山県",
+      "鳥取県","島根県","岡山県","広島県","山口県",
+      "徳島県","香川県","愛媛県","高知県",
+      "福岡県","佐賀県","長崎県","熊本県","大分県","宮崎県","鹿児島県","沖縄県"
+    ];
+
+    // ====== 状態管理用 ======
+    let dams = []; // { id, name, lat, lng, description }
+    let visitedMap = {}; // { [id]: true/false }
+    let memos = {}; // { [id]: { date, partner, note, prefecture } }
+
+    const VISITED_STORAGE_KEY = "damVisitedV1";
+    const MEMO_STORAGE_KEY = "damMemosV1";
+
+    // map 関連
+    let map = null;
+    let markersLayer = null;
+    let markersById = {}; // { [id]: marker }
+
+    // DOM 取得
+    const damListEl = document.getElementById("dam-list");
+    const searchInput = document.getElementById("search-input");
+    const visitedFilter = document.getElementById("visited-filter");
+    const prefectureFilter = document.getElementById("prefecture-filter");
+    const statTotal = document.getElementById("stat-total");
+    const statVisited = document.getElementById("stat-visited");
+    const statPercent = document.getElementById("stat-percent");
+    const markAllVisitedBtn = document.getElementById("mark-all-visited");
+    const clearAllVisitedBtn = document.getElementById("clear-all-visited");
+    const pickRandomBtn = document.getElementById("pick-random");
+    const exportCsvBtn = document.getElementById("export-csv");
+    const loadStatusSpan = document.getElementById("load-status");
+    const reloadKmlBtn = document.getElementById("reload-kml");
+
+    // ====== 初期化 ======
+    initPrefectureFilter();
+    initMap();
+    loadVisitedFromStorage();
+    loadMemosFromStorage();
+    updateStats();
+    loadKmlFromUrl(); // ページ表示時に自動読み込み
+
+    // ====== イベント ======
+    searchInput.addEventListener("input", () => renderDamList());
+    visitedFilter.addEventListener("change", () => renderDamList());
+    prefectureFilter.addEventListener("change", () => renderDamList());
+
+    markAllVisitedBtn.addEventListener("click", () => {
+      const visibleIds = getCurrentFilteredDams().map(d => d.id);
+      visibleIds.forEach(id => visitedMap[id] = true);
+      saveVisitedToStorage();
+      renderDamList();
+      updateStats();
+    });
+
+    clearAllVisitedBtn.addEventListener("click", () => {
+      const visibleIds = getCurrentFilteredDams().map(d => d.id);
+      visibleIds.forEach(id => delete visitedMap[id]);
+      saveVisitedToStorage();
+      renderDamList();
+      updateStats();
+    });
+
+    pickRandomBtn.addEventListener("click", pickRandomDam);
+    exportCsvBtn.addEventListener("click", exportCsv);
+    reloadKmlBtn.addEventListener("click", loadKmlFromUrl);
+
+    // ====== 都道府県フィルタ初期化 ======
+    function initPrefectureFilter() {
+      prefectureFilter.innerHTML = "";
+      const optAll = document.createElement("option");
+      optAll.value = "all";
+      optAll.textContent = "都道府県（すべて）";
+      prefectureFilter.appendChild(optAll);
+
+      PREFECTURES.forEach(p => {
+        const opt = document.createElement("option");
+        opt.value = p;
+        opt.textContent = p;
+        prefectureFilter.appendChild(opt);
+      });
+    }
+
+    // ====== KML 読み込み関連 ======
+    function loadKmlFromUrl() {
+      loadStatusSpan.textContent = "読み込み中…";
+      fetch(KML_URL)
+        .then(res => {
+          if (!res.ok) {
+            throw new Error("HTTP " + res.status);
+          }
+          return res.text();
+        })
+        .then(text => {
+          dams = parseKml(text);
+          renderDamList();
+          updateStats();
+          updateMapMarkers();
+          loadStatusSpan.textContent = `読み込み完了（${dams.length} 件）`;
+        })
+        .catch(err => {
+          console.error("KML 読み込みエラー:", err);
+          dams = [];
+          renderDamList();
+          updateStats();
+          markersLayer && markersLayer.clearLayers();
+          loadStatusSpan.textContent = "読み込み失敗（dams.kml を確認してください）";
+        });
+    }
+
+    function parseKml(kmlText) {
+      const parser = new DOMParser();
+      const xmlDoc = parser.parseFromString(kmlText, "text/xml");
+      const placemarks = Array.from(xmlDoc.getElementsByTagName("Placemark"));
+
+      const result = [];
+
+      placemarks.forEach(pm => {
+        const nameNode = pm.getElementsByTagName("name")[0];
+        const name = nameNode ? nameNode.textContent.trim() : "名称不明";
+
+        const coordNode = pm.getElementsByTagName("coordinates")[0];
+        if (!coordNode) return; // 座標がないものはスキップ
+
+        const coordText = coordNode.textContent.trim();
+        // "lng,lat[,alt]" 形式
+        const coordParts = coordText.split(",");
+        if (coordParts.length < 2) return;
+
+        const lng = parseFloat(coordParts[0]);
+        const lat = parseFloat(coordParts[1]);
+        if (isNaN(lat) || isNaN(lng)) return;
+
+        const descNode = pm.getElementsByTagName("description")[0];
+        const description = descNode ? descNode.textContent.trim() : "";
+
+        const id = makeDamId(name, lat, lng);
+
+        result.push({
+          id,
+          name,
+          lat,
+          lng,
+          description
+        });
+      });
+
+      // 名前順にソート
+      result.sort((a, b) => a.name.localeCompare(b.name, "ja"));
+
+      return result;
+    }
+
+    function makeDamId(name, lat, lng) {
+      return `${name}_${lat.toFixed(6)}_${lng.toFixed(6)}`;
+    }
+
+    // ====== 訪問状態の保存／読み込み ======
+    function loadVisitedFromStorage() {
+      try {
+        const raw = localStorage.getItem(VISITED_STORAGE_KEY);
+        if (!raw) return;
+        const obj = JSON.parse(raw);
+        if (obj && typeof obj === "object") {
+          visitedMap = obj;
+        }
+      } catch (e) {
+        console.warn("訪問状態の読み込みに失敗しました:", e);
+      }
+    }
+
+    function saveVisitedToStorage() {
+      try {
+        localStorage.setItem(VISITED_STORAGE_KEY, JSON.stringify(visitedMap));
+      } catch (e) {
+        console.warn("訪問状態の保存に失敗しました:", e);
+      }
+    }
+
+    // ====== メモの保存／読み込み ======
+    function loadMemosFromStorage() {
+      try {
+        const raw = localStorage.getItem(MEMO_STORAGE_KEY);
+        if (!raw) return;
+        const obj = JSON.parse(raw);
+        if (obj && typeof obj === "object") {
+          memos = obj;
+        }
+      } catch (e) {
+        console.warn("メモの読み込みに失敗しました:", e);
+      }
+    }
+
+    function saveMemosToStorage() {
+      try {
+        localStorage.setItem(MEMO_STORAGE_KEY, JSON.stringify(memos));
+      } catch (e) {
+        console.warn("メモの保存に失敗しました:", e);
+      }
+    }
+
+    function ensureMemo(id) {
+      if (!memos[id]) {
+        memos[id] = { date: "", partner: "", note: "", prefecture: "" };
+      }
+      return memos[id];
+    }
+
+    // ====== ダム一覧の描画 ======
+    function getCurrentFilteredDams() {
+      const keyword = searchInput.value.trim().toLowerCase();
+      const filter = visitedFilter.value;
+      const prefFilter = prefectureFilter.value;
+
+      return dams.filter(dam => {
+        const visited = !!visitedMap[dam.id];
+        const memo = memos[dam.id] || {};
+        const pref = memo.prefecture || "";
+
+        if (filter === "visited" && !visited) return false;
+        if (filter === "not_visited" && visited) return false;
+
+        if (prefFilter !== "all" && pref !== prefFilter) return false;
+
+        if (keyword) {
+          const haystack = [
+            dam.name || "",
+            pref,
+            memo.partner || "",
+            memo.note || ""
+          ].join(" ").toLowerCase();
+
+          if (!haystack.includes(keyword)) return false;
+        }
+
+        return true;
+      });
+    }
+
+    function renderDamList() {
+      damListEl.innerHTML = "";
+
+      if (dams.length === 0) {
+        const p = document.createElement("p");
+        p.className = "text-xs text-slate-400";
+        p.textContent = "dams.kml を読み込むとここにダム一覧が表示されます。";
+        damListEl.appendChild(p);
+        return;
+      }
+
+      const filtered = getCurrentFilteredDams();
+
+      if (filtered.length === 0) {
+        const p = document.createElement("p");
+        p.className = "text-xs text-slate-400";
+        p.textContent = "条件に一致するダムがありません。検索条件を変更してみてください。";
+        damListEl.appendChild(p);
+        return;
+      }
+
+      filtered.forEach(dam => {
+        const visited = !!visitedMap[dam.id];
+        const memo = memos[dam.id] || {};
+
+        const item = document.createElement("div");
+        item.className = "dam-item bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 flex flex-col gap-1 hover:bg-slate-100 transition cursor-pointer";
+        item.dataset.id = dam.id;
+
+        const topRow = document.createElement("div");
+        topRow.className = "flex items-start gap-2";
+
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.className = "mt-1 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500";
+        checkbox.checked = visited;
+        checkbox.addEventListener("click", (e) => {
+          e.stopPropagation();
+          handleVisitedToggle(dam.id, checkbox.checked);
+        });
+
+        const content = document.createElement("div");
+        content.className = "flex-1";
+
+        const titleRow = document.createElement("div");
+        titleRow.className = "flex items-center justify-between gap-2";
+
+        const title = document.createElement("div");
+        title.className = "font-medium text-slate-800 text-sm";
+        title.textContent = dam.name;
+
+        const badge = document.createElement("span");
+        badge.className =
+          "inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium " +
+          (visited ? "bg-emerald-100 text-emerald-700" : "bg-slate-200 text-slate-700");
+        badge.textContent = visited ? "訪問済み" : "未訪問";
+
+        titleRow.appendChild(title);
+        titleRow.appendChild(badge);
+
+        const coords = document.createElement("div");
+        coords.className = "text-[11px] text-slate-500 mt-0.5";
+        coords.textContent = `緯度: ${dam.lat.toFixed(5)} / 経度: ${dam.lng.toFixed(5)}`;
+
+        const memoSummary = document.createElement("div");
+        memoSummary.className = "text-[11px] mt-0.5";
+        if (memo.date || memo.partner || memo.prefecture || memo.note) {
+          const parts = [];
+          if (memo.date) parts.push(memo.date);
+          if (memo.partner) parts.push(`同行: ${memo.partner}`);
+          if (memo.prefecture) parts.push(memo.prefecture);
+          memoSummary.textContent = parts.join(" / ");
+          memoSummary.classList.add("text-slate-600");
+        } else {
+          memoSummary.textContent = "メモ未入力";
+          memoSummary.classList.add("text-slate-400");
+        }
+
+        const actions = document.createElement("div");
+        actions.className = "mt-1 flex items-center gap-2";
+
+        const mapBtn = document.createElement("button");
+        mapBtn.className = "text-[11px] text-blue-600 hover:text-blue-800 underline";
+        mapBtn.textContent = "地図で見る";
+        mapBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          focusDamOnMap(dam.id, true);
+        });
+
+        const gmapLink = document.createElement("a");
+        gmapLink.className = "text-[11px] text-slate-500 hover:text-slate-700 underline";
+        gmapLink.href = `https://www.google.com/maps?q=${dam.lat},${dam.lng}`;
+        gmapLink.target = "_blank";
+        gmapLink.rel = "noopener noreferrer";
+        gmapLink.textContent = "Googleマップで開く";
+
+        const memoToggle = document.createElement("button");
+        memoToggle.className = "text-[11px] text-slate-600 hover:text-slate-800 underline";
+        memoToggle.textContent = "メモを編集";
+
+        actions.appendChild(mapBtn);
+        actions.appendChild(gmapLink);
+        actions.appendChild(memoToggle);
+
+        content.appendChild(titleRow);
+        content.appendChild(coords);
+        content.appendChild(memoSummary);
+        content.appendChild(actions);
+
+        topRow.appendChild(checkbox);
+        topRow.appendChild(content);
+
+        // メモ編集パネル
+        const memoPanel = document.createElement("div");
+        memoPanel.className = "mt-2 border-t border-slate-200 pt-2 hidden";
+
+        const memoGrid = document.createElement("div");
+        memoGrid.className = "grid grid-cols-1 gap-2 text-[11px] sm:grid-cols-2";
+
+        // 訪問日
+        const dateField = document.createElement("div");
+        const dateLabel = document.createElement("label");
+        dateLabel.className = "block text-slate-500 mb-0.5";
+        dateLabel.textContent = "訪問日";
+        const dateInput = document.createElement("input");
+        dateInput.type = "date";
+        dateInput.className = "w-full rounded border border-slate-300 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-blue-500";
+        dateInput.value = memo.date || "";
+        dateInput.addEventListener("change", (e) => {
+          const m = ensureMemo(dam.id);
+          m.date = e.target.value;
+          saveMemosToStorage();
+          renderDamList();
+        });
+        dateField.appendChild(dateLabel);
+        dateField.appendChild(dateInput);
+
+        // 誰と行ったか
+        const partnerField = document.createElement("div");
+        const partnerLabel = document.createElement("label");
+        partnerLabel.className = "block text-slate-500 mb-0.5";
+        partnerLabel.textContent = "誰と行ったか";
+        const partnerInput = document.createElement("input");
+        partnerInput.type = "text";
+        partnerInput.placeholder = "例: 家族 / 友人A など";
+        partnerInput.className = "w-full rounded border border-slate-300 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-blue-500";
+        partnerInput.value = memo.partner || "";
+        partnerInput.addEventListener("input", (e) => {
+          const m = ensureMemo(dam.id);
+          m.partner = e.target.value;
+          saveMemosToStorage();
+          // サマリ更新のため再描画
+          renderDamList();
+        });
+        partnerField.appendChild(partnerLabel);
+        partnerField.appendChild(partnerInput);
+
+        // 都道府県
+        const prefField = document.createElement("div");
+        const prefLabel = document.createElement("label");
+        prefLabel.className = "block text-slate-500 mb-0.5";
+        prefLabel.textContent = "都道府県";
+        const prefSelect = document.createElement("select");
+        prefSelect.className = "w-full rounded border border-slate-300 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-blue-500";
+        const emptyOpt = document.createElement("option");
+        emptyOpt.value = "";
+        emptyOpt.textContent = "選択してください";
+        prefSelect.appendChild(emptyOpt);
+        PREFECTURES.forEach(p => {
+          const opt = document.createElement("option");
+          opt.value = p;
+          opt.textContent = p;
+          prefSelect.appendChild(opt);
+        });
+        prefSelect.value = memo.prefecture || "";
+        prefSelect.addEventListener("change", (e) => {
+          const m = ensureMemo(dam.id);
+          m.prefecture = e.target.value;
+          saveMemosToStorage();
+          renderDamList();
+        });
+        prefField.appendChild(prefLabel);
+        prefField.appendChild(prefSelect);
+
+        // メモ本体
+        const noteField = document.createElement("div");
+        noteField.className = "sm:col-span-2";
+        const noteLabel = document.createElement("label");
+        noteLabel.className = "block text-slate-500 mb-0.5";
+        noteLabel.textContent = "メモ";
+        const noteTextarea = document.createElement("textarea");
+        noteTextarea.rows = 2;
+        noteTextarea.placeholder = "感想や注意点などを自由に記録できます。";
+        noteTextarea.className = "w-full rounded border border-slate-300 px-2 py-1 focus:outline-none focus:ring-1 focus:ring-blue-500";
+        noteTextarea.value = memo.note || "";
+        noteTextarea.addEventListener("input", (e) => {
+          const m = ensureMemo(dam.id);
+          m.note = e.target.value;
+          saveMemosToStorage();
+          // サマリ更新
+          renderDamList();
+        });
+        noteField.appendChild(noteLabel);
+        noteField.appendChild(noteTextarea);
+
+        memoGrid.appendChild(dateField);
+        memoGrid.appendChild(partnerField);
+        memoGrid.appendChild(prefField);
+        memoGrid.appendChild(noteField);
+
+        memoPanel.appendChild(memoGrid);
+
+        // メモパネルのトグル
+        memoToggle.addEventListener("click", (e) => {
+          e.stopPropagation();
+          memoPanel.classList.toggle("hidden");
+        });
+
+        item.appendChild(topRow);
+        item.appendChild(memoPanel);
+
+        item.addEventListener("click", () => {
+          focusDamOnMap(dam.id, true);
+        });
+
+        damListEl.appendChild(item);
+      });
+    }
+
+    function handleVisitedToggle(id, checked) {
+      if (checked) {
+        visitedMap[id] = true;
+      } else {
+        delete visitedMap[id];
+      }
+      saveVisitedToStorage();
+      renderDamList();
+      updateStats();
+    }
+
+    function updateStats() {
+      const total = dams.length;
+      const visitedCount = dams.reduce((acc, dam) => acc + (visitedMap[dam.id] ? 1 : 0), 0);
+      const percent = total === 0 ? 0 : Math.round((visitedCount / total) * 100);
+
+      statTotal.textContent = total;
+      statVisited.textContent = visitedCount;
+      statPercent.textContent = percent;
+    }
+
+    // ====== 便利機能 ======
+    // 現在のフィルタ条件内の未訪問ダムからランダムで1件選ぶ
+    function pickRandomDam() {
+      const candidates = getCurrentFilteredDams().filter(d => !visitedMap[d.id]);
+      if (candidates.length === 0) {
+        alert("現在の条件で未訪問のダムがありません。");
+        return;
+      }
+      const rand = candidates[Math.floor(Math.random() * candidates.length)];
+      focusDamOnMap(rand.id, true);
+    }
+
+    // CSVエクスポート（メモ込み）
+    function exportCsv() {
+      if (!dams.length) {
+        alert("ダムデータがありません。");
+        return;
+      }
+
+      const lines = [];
+      lines.push("name,lat,lng,visited,date,partner,prefecture,memo");
+
+      dams.forEach(dam => {
+        const visited = visitedMap[dam.id] ? 1 : 0;
+        const memo = memos[dam.id] || {};
+        const safeName = (dam.name || "").replace(/"/g, '""');
+        const safePartner = (memo.partner || "").replace(/"/g, '""');
+        const safePref = (memo.prefecture || "").replace(/"/g, '""');
+        const safeNote = (memo.note || "").replace(/"/g, '""');
+        const date = memo.date || "";
+
+        lines.push(
+          `"${safeName}",${dam.lat},${dam.lng},${visited},` +
+          `"${date}","${safePartner}","${safePref}","${safeNote}"`
+        );
+      });
+
+      const csvContent = lines.join("\n");
+      const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "dams.csv";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    // ====== 地図関連 ======
+    function initMap() {
+      // 日本中心で初期表示
+      map = L.map("map").setView([36.2048, 138.2529], 6);
+
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19,
+        attribution: "&copy; OpenStreetMap contributors",
+      }).addTo(map);
+
+      markersLayer = L.layerGroup().addTo(map);
+    }
+
+    function updateMapMarkers() {
+      markersLayer.clearLayers();
+      markersById = {};
+
+      if (!dams || dams.length === 0) return;
+
+      const bounds = [];
+
+      dams.forEach(dam => {
+        const marker = L.marker([dam.lat, dam.lng]).addTo(markersLayer);
+        marker.bindPopup(`<strong>${dam.name}</strong>`);
+        marker.on("click", () => {
+          highlightDamItem(dam.id);
+        });
+        markersById[dam.id] = marker;
+        bounds.push([dam.lat, dam.lng]);
+      });
+
+      if (bounds.length > 0) {
+        map.fitBounds(bounds, { padding: [30, 30] });
+      }
+    }
+
+    function focusDamOnMap(id, openPopup = false) {
+      const dam = dams.find(d => d.id === id);
+      if (!dam) return;
+
+      const marker = markersById[id];
+      if (marker) {
+        map.setView([dam.lat, dam.lng], Math.max(map.getZoom(), 10));
+        if (openPopup) {
+          marker.openPopup();
+        }
+      } else {
+        map.setView([dam.lat, dam.lng], 10);
+      }
+
+      highlightDamItem(id);
+    }
+
+    function highlightDamItem(id) {
+      // スクロールして強調
+      const items = damListEl.querySelectorAll(".dam-item");
+      items.forEach(el => {
+        el.classList.remove("dam-item-highlight");
+        if (el.dataset.id === id) {
+          el.classList.add("dam-item-highlight");
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      });
+    }
+  </script>
+</body>
+</html>
