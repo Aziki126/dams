@@ -22,21 +22,16 @@
   ></script>
 
   <style>
-    /* Leaflet の地図領域に高さを確保 */
     #map {
       height: 70vh;
       min-height: 400px;
     }
-
-    /* スクロール用リスト */
     #dam-list {
       max-height: 70vh;
       overflow-y: auto;
     }
-
-    /* スクロール時に強調表示しやすいように */
     .dam-item-highlight {
-      outline: 2px solid #22c55e; /* Tailwind の green-500 っぽく */
+      outline: 2px solid #22c55e;
     }
   </style>
 </head>
@@ -53,13 +48,13 @@
         </div>
       </div>
       <div class="text-xs text-slate-500 hidden sm:block">
-        データはブラウザ内のみ保存（localStorage）
+        データはブラウザ内のみ保存（localStorage）。JSONバックアップで他端末に同期できます。
       </div>
     </div>
   </header>
 
   <main class="max-w-6xl mx-auto px-4 py-4">
-    <!-- 上部の説明＆自動読み込みステータス -->
+    <!-- 上部ステータス -->
     <section class="mb-4">
       <div class="bg-white rounded-xl shadow-sm p-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
         <div>
@@ -83,9 +78,9 @@
       </div>
     </section>
 
-    <!-- メイン 2カラムレイアウト -->
+    <!-- メイン 2カラム -->
     <section class="grid gap-4 lg:grid-cols-2">
-      <!-- 左：ダム一覧パネル -->
+      <!-- 左：リスト＆操作 -->
       <div class="bg-white rounded-xl shadow-sm p-4 flex flex-col">
         <!-- 統計 -->
         <div class="flex flex-wrap gap-3 items-center mb-3">
@@ -168,11 +163,23 @@
           >
             ダム一覧をCSVで保存
           </button>
+          <button
+            id="export-json"
+            class="px-2 py-1 rounded-md border border-violet-500 text-violet-600 hover:bg-violet-50 transition"
+          >
+            設定をJSONでバックアップ
+          </button>
+          <button
+            id="import-json"
+            class="px-2 py-1 rounded-md border border-violet-300 text-violet-600 hover:bg-violet-50 transition"
+          >
+            JSONから復元
+          </button>
+          <input id="import-json-file" type="file" accept="application/json" class="hidden" />
         </div>
 
         <!-- ダム一覧 -->
         <div id="dam-list" class="mt-1 space-y-2 text-sm">
-          <!-- JS で中身を生成 -->
           <p class="text-xs text-slate-400">
             dams.kml を読み込むとここにダム一覧が表示されます。
           </p>
@@ -194,7 +201,6 @@
     // ====== 設定 ======
     const KML_URL = "dams.kml";
 
-    // 日本の都道府県一覧
     const PREFECTURES = [
       "北海道","青森県","岩手県","宮城県","秋田県","山形県","福島県",
       "茨城県","栃木県","群馬県","埼玉県","千葉県","東京都","神奈川県",
@@ -206,7 +212,7 @@
       "福岡県","佐賀県","長崎県","熊本県","大分県","宮崎県","鹿児島県","沖縄県"
     ];
 
-    // ====== 状態管理用 ======
+    // ====== 状態 ======
     let dams = []; // { id, name, lat, lng, description }
     let visitedMap = {}; // { [id]: true/false }
     let memos = {}; // { [id]: { date, partner, note, prefecture } }
@@ -214,12 +220,11 @@
     const VISITED_STORAGE_KEY = "damVisitedV1";
     const MEMO_STORAGE_KEY = "damMemosV1";
 
-    // map 関連
     let map = null;
     let markersLayer = null;
-    let markersById = {}; // { [id]: marker }
+    let markersById = {};
 
-    // DOM 取得
+    // ====== DOM ======
     const damListEl = document.getElementById("dam-list");
     const searchInput = document.getElementById("search-input");
     const visitedFilter = document.getElementById("visited-filter");
@@ -231,6 +236,9 @@
     const clearAllVisitedBtn = document.getElementById("clear-all-visited");
     const pickRandomBtn = document.getElementById("pick-random");
     const exportCsvBtn = document.getElementById("export-csv");
+    const exportJsonBtn = document.getElementById("export-json");
+    const importJsonBtn = document.getElementById("import-json");
+    const importJsonFileInput = document.getElementById("import-json-file");
     const loadStatusSpan = document.getElementById("load-status");
     const reloadKmlBtn = document.getElementById("reload-kml");
 
@@ -240,9 +248,9 @@
     loadVisitedFromStorage();
     loadMemosFromStorage();
     updateStats();
-    loadKmlFromUrl(); // ページ表示時に自動読み込み
+    loadKmlFromUrl();
 
-    // ====== イベント ======
+    // イベント
     searchInput.addEventListener("input", () => renderDamList());
     visitedFilter.addEventListener("change", () => renderDamList());
     prefectureFilter.addEventListener("change", () => renderDamList());
@@ -265,6 +273,9 @@
 
     pickRandomBtn.addEventListener("click", pickRandomDam);
     exportCsvBtn.addEventListener("click", exportCsv);
+    exportJsonBtn.addEventListener("click", exportJsonBackup);
+    importJsonBtn.addEventListener("click", () => importJsonFileInput.click());
+    importJsonFileInput.addEventListener("change", handleImportJsonFile);
     reloadKmlBtn.addEventListener("click", loadKmlFromUrl);
 
     // ====== 都道府県フィルタ初期化 ======
@@ -283,14 +294,12 @@
       });
     }
 
-    // ====== KML 読み込み関連 ======
+    // ====== KML読み込み ======
     function loadKmlFromUrl() {
       loadStatusSpan.textContent = "読み込み中…";
       fetch(KML_URL)
         .then(res => {
-          if (!res.ok) {
-            throw new Error("HTTP " + res.status);
-          }
+          if (!res.ok) throw new Error("HTTP " + res.status);
           return res.text();
         })
         .then(text => {
@@ -322,10 +331,9 @@
         const name = nameNode ? nameNode.textContent.trim() : "名称不明";
 
         const coordNode = pm.getElementsByTagName("coordinates")[0];
-        if (!coordNode) return; // 座標がないものはスキップ
+        if (!coordNode) return;
 
         const coordText = coordNode.textContent.trim();
-        // "lng,lat[,alt]" 形式
         const coordParts = coordText.split(",");
         if (coordParts.length < 2) return;
 
@@ -338,18 +346,10 @@
 
         const id = makeDamId(name, lat, lng);
 
-        result.push({
-          id,
-          name,
-          lat,
-          lng,
-          description
-        });
+        result.push({ id, name, lat, lng, description });
       });
 
-      // 名前順にソート
       result.sort((a, b) => a.name.localeCompare(b.name, "ja"));
-
       return result;
     }
 
@@ -357,17 +357,15 @@
       return `${name}_${lat.toFixed(6)}_${lng.toFixed(6)}`;
     }
 
-    // ====== 訪問状態の保存／読み込み ======
+    // ====== localStorage 関連 ======
     function loadVisitedFromStorage() {
       try {
         const raw = localStorage.getItem(VISITED_STORAGE_KEY);
         if (!raw) return;
         const obj = JSON.parse(raw);
-        if (obj && typeof obj === "object") {
-          visitedMap = obj;
-        }
+        if (obj && typeof obj === "object") visitedMap = obj;
       } catch (e) {
-        console.warn("訪問状態の読み込みに失敗しました:", e);
+        console.warn("訪問状態の読み込みに失敗:", e);
       }
     }
 
@@ -375,21 +373,18 @@
       try {
         localStorage.setItem(VISITED_STORAGE_KEY, JSON.stringify(visitedMap));
       } catch (e) {
-        console.warn("訪問状態の保存に失敗しました:", e);
+        console.warn("訪問状態の保存に失敗:", e);
       }
     }
 
-    // ====== メモの保存／読み込み ======
     function loadMemosFromStorage() {
       try {
         const raw = localStorage.getItem(MEMO_STORAGE_KEY);
         if (!raw) return;
         const obj = JSON.parse(raw);
-        if (obj && typeof obj === "object") {
-          memos = obj;
-        }
+        if (obj && typeof obj === "object") memos = obj;
       } catch (e) {
-        console.warn("メモの読み込みに失敗しました:", e);
+        console.warn("メモの読み込みに失敗:", e);
       }
     }
 
@@ -397,7 +392,7 @@
       try {
         localStorage.setItem(MEMO_STORAGE_KEY, JSON.stringify(memos));
       } catch (e) {
-        console.warn("メモの保存に失敗しました:", e);
+        console.warn("メモの保存に失敗:", e);
       }
     }
 
@@ -408,7 +403,7 @@
       return memos[id];
     }
 
-    // ====== ダム一覧の描画 ======
+    // ====== フィルタ＆リスト描画 ======
     function getCurrentFilteredDams() {
       const keyword = searchInput.value.trim().toLowerCase();
       const filter = visitedFilter.value;
@@ -421,7 +416,6 @@
 
         if (filter === "visited" && !visited) return false;
         if (filter === "not_visited" && visited) return false;
-
         if (prefFilter !== "all" && pref !== prefFilter) return false;
 
         if (keyword) {
@@ -431,7 +425,6 @@
             memo.partner || "",
             memo.note || ""
           ].join(" ").toLowerCase();
-
           if (!haystack.includes(keyword)) return false;
         }
 
@@ -451,7 +444,6 @@
       }
 
       const filtered = getCurrentFilteredDams();
-
       if (filtered.length === 0) {
         const p = document.createElement("p");
         p.className = "text-xs text-slate-400";
@@ -590,7 +582,6 @@
           const m = ensureMemo(dam.id);
           m.partner = e.target.value;
           saveMemosToStorage();
-          // サマリ更新のため再描画
           renderDamList();
         });
         partnerField.appendChild(partnerLabel);
@@ -638,7 +629,6 @@
           const m = ensureMemo(dam.id);
           m.note = e.target.value;
           saveMemosToStorage();
-          // サマリ更新
           renderDamList();
         });
         noteField.appendChild(noteLabel);
@@ -648,10 +638,8 @@
         memoGrid.appendChild(partnerField);
         memoGrid.appendChild(prefField);
         memoGrid.appendChild(noteField);
-
         memoPanel.appendChild(memoGrid);
 
-        // メモパネルのトグル
         memoToggle.addEventListener("click", (e) => {
           e.stopPropagation();
           memoPanel.classList.toggle("hidden");
@@ -669,11 +657,8 @@
     }
 
     function handleVisitedToggle(id, checked) {
-      if (checked) {
-        visitedMap[id] = true;
-      } else {
-        delete visitedMap[id];
-      }
+      if (checked) visitedMap[id] = true;
+      else delete visitedMap[id];
       saveVisitedToStorage();
       renderDamList();
       updateStats();
@@ -683,14 +668,12 @@
       const total = dams.length;
       const visitedCount = dams.reduce((acc, dam) => acc + (visitedMap[dam.id] ? 1 : 0), 0);
       const percent = total === 0 ? 0 : Math.round((visitedCount / total) * 100);
-
       statTotal.textContent = total;
       statVisited.textContent = visitedCount;
       statPercent.textContent = percent;
     }
 
     // ====== 便利機能 ======
-    // 現在のフィルタ条件内の未訪問ダムからランダムで1件選ぶ
     function pickRandomDam() {
       const candidates = getCurrentFilteredDams().filter(d => !visitedMap[d.id]);
       if (candidates.length === 0) {
@@ -701,7 +684,6 @@
       focusDamOnMap(rand.id, true);
     }
 
-    // CSVエクスポート（メモ込み）
     function exportCsv() {
       if (!dams.length) {
         alert("ダムデータがありません。");
@@ -739,10 +721,63 @@
       URL.revokeObjectURL(url);
     }
 
-    // ====== 地図関連 ======
+    function exportJsonBackup() {
+      const data = { visitedMap, memos };
+      const json = JSON.stringify(data, null, 2);
+      const blob = new Blob([json], { type: "application/json;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "damcard_backup.json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    function handleImportJsonFile(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        try {
+          const text = event.target.result;
+          const data = JSON.parse(text);
+          if (!data || typeof data !== "object") {
+            alert("JSONの形式が不正です。");
+            return;
+          }
+
+          if (data.visitedMap && typeof data.visitedMap === "object") {
+            visitedMap = data.visitedMap;
+            saveVisitedToStorage();
+          }
+          if (data.memos && typeof data.memos === "object") {
+            memos = data.memos;
+            saveMemosToStorage();
+          }
+
+          renderDamList();
+          updateStats();
+          alert("バックアップから復元しました。");
+        } catch (err) {
+          console.error(err);
+          alert("JSONの読み込みに失敗しました。");
+        } finally {
+          importJsonFileInput.value = "";
+        }
+      };
+      reader.readAsText(file, "utf-8");
+    }
+
+    // ====== 地図 ======
     function initMap() {
-      // 日本中心で初期表示
-      map = L.map("map").setView([36.2048, 138.2529], 6);
+      map = L.map("map", {
+        center: [36.2048, 138.2529], // 日本の中央付近
+        zoom: 6
+      });
 
       L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
         maxZoom: 19,
@@ -755,7 +790,6 @@
     function updateMapMarkers() {
       markersLayer.clearLayers();
       markersById = {};
-
       if (!dams || dams.length === 0) return;
 
       const bounds = [];
@@ -771,7 +805,12 @@
       });
 
       if (bounds.length > 0) {
-        map.fitBounds(bounds, { padding: [30, 30] });
+        const b = L.latLngBounds(bounds);
+        map.fitBounds(b, { padding: [30, 30] });
+        // あまりに引きすぎたら日本全体くらいに制限
+        if (map.getZoom() < 5) {
+          map.setView(b.getCenter(), 5);
+        }
       }
     }
 
@@ -782,18 +821,14 @@
       const marker = markersById[id];
       if (marker) {
         map.setView([dam.lat, dam.lng], Math.max(map.getZoom(), 10));
-        if (openPopup) {
-          marker.openPopup();
-        }
+        if (openPopup) marker.openPopup();
       } else {
         map.setView([dam.lat, dam.lng], 10);
       }
-
       highlightDamItem(id);
     }
 
     function highlightDamItem(id) {
-      // スクロールして強調
       const items = damListEl.querySelectorAll(".dam-item");
       items.forEach(el => {
         el.classList.remove("dam-item-highlight");
